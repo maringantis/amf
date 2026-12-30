@@ -325,10 +325,19 @@ func TestFireContinuousEventReport_DoesNotBlockOnSlowSubscriber(t *testing.T) {
 	}
 }
 
-// TestFireContinuousEventReport_SkipsSubscriberAtItsLimit checks a subscriber that already has
-// its maximum deliveries in flight is skipped without using up one of its reports, while another
-// subscriber is still served.
-func TestFireContinuousEventReport_SkipsSubscriberAtItsLimit(t *testing.T) {
+// occupyDelivery marks n deliveries for key as in flight without starting any.
+func occupyDelivery(key string, n int) {
+	deliveryGate.Lock()
+	defer deliveryGate.Unlock()
+	deliveryGate.total += n
+	deliveryGate.byKey[key] += n
+}
+
+// TestFireContinuousEventReport_CoalescesAtSubscriberLimit checks that a subscriber with its maximum
+// deliveries in flight does not lose the newest report: reports for the same subscription and event
+// type are coalesced into one pending report, delivered when capacity frees, while another
+// subscriber is served immediately.
+func TestFireContinuousEventReport_CoalescesAtSubscriberLimit(t *testing.T) {
 	recorder := &notifyRecorder{}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		recorder.hit()
@@ -336,19 +345,18 @@ func TestFireContinuousEventReport_SkipsSubscriberAtItsLimit(t *testing.T) {
 	t.Cleanup(server.Close)
 	stubNotifyPipeline(t, server)
 
-	for i := 0; i < maxInflightPerSubscriber; i++ {
-		if !reserveDelivery("nf-slow") {
-			t.Fatal("setup: reservation must succeed below the limit")
+	occupyDelivery("nf-slow", maxInflightPerSubscriber)
+	released := false
+	release := func() {
+		if released {
+			return
 		}
-	}
-	t.Cleanup(func() {
+		released = true
 		for i := 0; i < maxInflightPerSubscriber; i++ {
 			releaseDelivery("nf-slow")
 		}
-	})
-	if reserveDelivery("nf-slow") {
-		t.Fatal("a fifth in-flight delivery for one subscriber must be refused")
 	}
+	t.Cleanup(release)
 
 	ue := newScheduleTestUe(t)
 	slowRemain, otherRemain := int32(5), int32(5)
@@ -373,21 +381,40 @@ func TestFireContinuousEventReport_SkipsSubscriberAtItsLimit(t *testing.T) {
 	ue.Lock.Unlock()
 
 	FireContinuousEventReport(ue, models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT)
+	FireContinuousEventReport(ue, models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT)
 
-	deadline := time.Now().Add(3 * time.Second)
-	for recorder.get() < 1 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	waitFor := func(want int) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for recorder.get() < want && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond)
+		if got := recorder.get(); got != want {
+			t.Fatalf("want %d notification(s), got %d", want, got)
+		}
 	}
-	time.Sleep(100 * time.Millisecond)
-	if got := recorder.get(); got != 1 {
-		t.Errorf("only the other subscriber must be notified, got %d notification(s)", got)
+	waitFor(2) // sub-other, once per Fire; sub-slow is held back
+
+	deliveryGate.Lock()
+	pending := len(deliveryGate.pending)
+	deliveryGate.Unlock()
+	if pending != 1 {
+		t.Errorf("the two reports for sub-slow must coalesce into one pending report, got %d", pending)
+	}
+
+	release()
+	waitFor(3) // the single coalesced report for sub-slow
+
+	deliveryGate.Lock()
+	pending = len(deliveryGate.pending)
+	deliveryGate.Unlock()
+	if pending != 0 {
+		t.Errorf("pending must be empty after delivery, got %d", pending)
 	}
 	ue.Lock.Lock()
 	defer ue.Lock.Unlock()
-	if slowRemain != 5 {
-		t.Errorf("a skipped notification must not use up a report, remaining = %d", slowRemain)
-	}
-	if otherRemain != 4 {
-		t.Errorf("the delivered notification must use one report, remaining = %d", otherRemain)
+	if slowRemain != 3 || otherRemain != 3 {
+		t.Errorf("each generated report uses one report: slow=%d other=%d, want 3 and 3", slowRemain, otherRemain)
 	}
 }
