@@ -312,6 +312,22 @@ func (ranUe *RanUe) updateEutraLocation(location *ie.UserLocationInformationEUTR
 	ranUe.syncAmfUeLocation()
 }
 
+// ntnTaiInfoToModels converts to the NrLocation attribute that carries it to other NFs (TS 23.501 5.4.11.7).
+func ntnTaiInfoToModels(info *ie.NRNTNTAIInformation) *models.NtnTaiInfo {
+	plmn := plmnIdentityToModels(info.ServingPLMN)
+	if plmn == nil || info.TACListInNRNTN == nil || len(info.TACListInNRNTN.List) == 0 {
+		return nil
+	}
+	ntnTaiInfo := &models.NtnTaiInfo{PlmnId: &models.PlmnIdNid{Mcc: plmn.Mcc, Mnc: plmn.Mnc}}
+	for _, tac := range info.TACListInNRNTN.List {
+		ntnTaiInfo.TacList = append(ntnTaiInfo.TacList, hex.EncodeToString(tac.Value))
+	}
+	if info.UELocationDerivedTACInNRNTN != nil {
+		ntnTaiInfo.DerivedTac = hex.EncodeToString(info.UELocationDerivedTACInNRNTN.Value)
+	}
+	return ntnTaiInfo
+}
+
 func (ranUe *RanUe) updateNRLocation(location *ie.UserLocationInformationNR) {
 	if location == nil || location.TAI == nil || location.NRCGI == nil {
 		return
@@ -340,10 +356,12 @@ func (ranUe *RanUe) updateNRLocation(location *ie.UserLocationInformationNR) {
 	}
 	// It describes this location only, so a location without it clears it.
 	ranUe.NRNTNTAIInformation = nil
+	ranUe.Location.NrLocation.NtnTaiInfo = nil
 	if location.IEExtensions != nil {
 		for _, ext := range location.IEExtensions.List {
 			if ext.NRNTNTAIInformation != nil {
 				ranUe.NRNTNTAIInformation = ext.NRNTNTAIInformation
+				ranUe.Location.NrLocation.NtnTaiInfo = ntnTaiInfoToModels(ext.NRNTNTAIInformation)
 				break
 			}
 		}
