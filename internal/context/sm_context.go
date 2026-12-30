@@ -45,6 +45,8 @@ type SmContext struct {
 
 	// satellite backhaul category signaled to the SMF, "" for none (TS 29.502 clause 5.2.2.8.2.21)
 	satBackhaulCat models.SatelliteBackhaulCategory
+	// GEO satellite ID signaled to the SMF, "" for none (TS 29.502 clause 5.2.2.8.2.21)
+	geoSatelliteId string
 	// RAN node of the activation of the user plane being sent, see ActivateUpCnx
 	activatingRan *AmfRan
 }

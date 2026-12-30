@@ -36,6 +36,7 @@ var (
 func init() {
 	GetSelf().LadnPool = make(map[string]factory.Ladn)
 	GetSelf().SatelliteBackhaulPool = make(map[string]models.SatelliteBackhaulCategory)
+	GetSelf().GeoSatelliteIdPool = make(map[string]string)
 	GetSelf().EventSubscriptionIDGenerator = idgenerator.NewGenerator(1, math.MaxInt32)
 	GetSelf().Name = "amf"
 	GetSelf().UriScheme = models.UriScheme_HTTPS
@@ -63,6 +64,7 @@ type AMFContext struct {
 	AmfRanPool                   sync.Map                                    // map[net.Conn]*AmfRan
 	LadnPool                     map[string]factory.Ladn                     // dnn as key
 	SatelliteBackhaulPool        map[string]models.SatelliteBackhaulCategory // see satelliteBackhaulKey
+	GeoSatelliteIdPool           map[string]string                           // see satelliteBackhaulKey
 	SupportTaiLists              []models.Tai
 	ServedGuamiList              []models.Guami
 	PlmnSupportList              []factory.PlmnSupportItem
@@ -605,6 +607,9 @@ func (context *AMFContext) Reset() {
 	})
 	for key := range context.LadnPool {
 		delete(context.LadnPool, key)
+	}
+	for key := range context.GeoSatelliteIdPool {
+		delete(context.GeoSatelliteIdPool, key)
 	}
 	for key := range context.SatelliteBackhaulPool {
 		delete(context.SatelliteBackhaulPool, key)

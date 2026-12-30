@@ -522,6 +522,8 @@ type SatelliteBackhaul struct {
 	Category models.SatelliteBackhaulCategory `yaml:"category" valid:"required,in(GEO|MEO|LEO|OTHER_SAT)"`
 	PlmnId   *models.PlmnId                   `yaml:"plmnId" valid:"required"`
 	GnbIds   []string                         `yaml:"gnbIds" valid:"required"`
+	// GeoSatelliteId identifies the GEO satellite of the backhaul, sent to the SMF (TS 29.502 geoSatelliteId).
+	GeoSatelliteId string `yaml:"geoSatelliteId,omitempty" valid:"optional"`
 }
 
 func (s *SatelliteBackhaul) validate() (bool, error) {
@@ -535,6 +537,9 @@ func (s *SatelliteBackhaul) validate() (bool, error) {
 	}
 	if result := govalidator.StringMatches(s.PlmnId.Mnc, "^[0-9]{2,3}$"); !result {
 		errs = append(errs, fmt.Errorf("invalid mnc: %s, should be a 2 or 3-digit number", s.PlmnId.Mnc))
+	}
+	if s.GeoSatelliteId != "" && s.Category != models.SatelliteBackhaulCategory_GEO {
+		errs = append(errs, fmt.Errorf("geoSatelliteId %s needs category GEO, not %s", s.GeoSatelliteId, s.Category))
 	}
 	for _, id := range s.GnbIds {
 		if result := govalidator.StringMatches(id, "^[A-Fa-f0-9]{6,8}$"); !result {

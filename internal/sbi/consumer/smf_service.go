@@ -179,6 +179,7 @@ func (s *nsmfService) SendCreateSmContextRequest(ue *amf_context.AmfUe, smContex
 		PostSmContexts(ctx, &postSmContextsRequest)
 	if localErr == nil {
 		smContext.SetSatelliteBackhaulCat(smContextCreateData.SatelliteBackhaulCat)
+		smContext.SetGeoSatelliteId(smContextCreateData.GeoSatelliteId)
 		location := postSmContextReponse.Location
 
 		if location == "" {
@@ -278,6 +279,7 @@ func (s *nsmfService) buildCreateSmContextRequest(ue *amf_context.AmfUe, smConte
 	smContextCreateData.UeTimeZone = ue.TimeZone
 	if ranUe := ue.GetRanUe(smContext.AccessType()); ranUe != nil && ranUe.Ran != nil {
 		smContextCreateData.SatelliteBackhaulCat = context.SatelliteBackhaulCategory(ranUe.Ran.RanId)
+		smContextCreateData.GeoSatelliteId = context.GeoSatelliteId(ranUe.Ran.RanId)
 	}
 	smContextCreateData.SmContextStatusUri = context.GetIPv4Uri() + factory.AmfCallbackResUriPrefix + "/smContextStatus/" +
 		ue.Supi + "/" + strconv.Itoa(int(smContext.PduSessionID()))
@@ -521,6 +523,7 @@ func (s *nsmfService) SendUpdateSmContextRequest(smContext *amf_context.SmContex
 	}
 
 	updateData.SatelliteBackhaulCat = smContext.SatelliteBackhaulChange()
+	updateData.GeoSatelliteId = smContext.GeoSatelliteIdChange()
 	smCtxRef := smContext.SmContextRef()
 	updateSmContextRequest := Nsmf_PDUSession.UpdateSmContextRequest{
 		SmContextRef: &smCtxRef,
@@ -542,6 +545,9 @@ func (s *nsmfService) SendUpdateSmContextRequest(smContext *amf_context.SmContex
 		response = updateSmContextReponse.UpdateSmContextResponse200
 		if updateData.SatelliteBackhaulCat != "" {
 			smContext.SetSatelliteBackhaulCat(updateData.SatelliteBackhaulCat)
+		}
+		if updateData.GeoSatelliteId != "" {
+			smContext.SetGeoSatelliteId(updateData.GeoSatelliteId)
 		}
 	} else {
 		errorResponse, problemDetail, err1 = updateSmContextErrorAnswer(localErr)
