@@ -117,6 +117,7 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 		sub    *models.Amf_Comm_ExtAmfEventSubscription
 		report models.Amf_EvtExpos_AmfEventReport
 		key    string
+		subId  string
 	}
 	var toSend []delivery
 
@@ -142,7 +143,7 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 		if !ok {
 			continue
 		}
-		toSend = append(toSend, delivery{sub.EventSubscription, report, deliveryKey(sub.EventSubscription)})
+		toSend = append(toSend, delivery{sub.EventSubscription, report, deliveryKey(sub.EventSubscription), subscriptionId})
 		if !report.State.Active {
 			StopPeriodicReportingLocked(ue, subscriptionId)
 			delete(ue.EventSubscriptionsInfo, subscriptionId)
@@ -154,7 +155,7 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 	// subscriber-controlled endpoint, so it must not run on that goroutine.
 	for i := range toSend {
 		d := toSend[i]
-		submitDelivery(pendingKey{d.key, d.sub.EventNotifyUri, d.report.SubscriptionId, d.report.Type},
+		submitDelivery(pendingKey{d.key, d.sub.EventNotifyUri, d.subId, d.report.Supi, d.report.Type},
 			pendingDelivery{sub: d.sub, report: d.report})
 	}
 }
@@ -163,12 +164,14 @@ const (
 	maxInflightPerSubscriber = 4
 	maxInflightTotal         = 256
 	maxPendingDeliveries     = 1024
+	maxPendingPerSubscriber  = 16
 )
 
 type pendingKey struct {
 	subscriber     string
 	notifyUri      string
 	subscriptionId string
+	supi           string
 	eventType      models.Amf_EvtExpos_AmfEventType
 }
 
@@ -216,12 +219,23 @@ func submitDelivery(pk pendingKey, d pendingDelivery) {
 		startDeliveryLocked(pk.subscriber, d)
 		return
 	}
-	if _, replacing := deliveryGate.pending[pk]; !replacing && len(deliveryGate.pending) >= maxPendingDeliveries {
+	if _, replacing := deliveryGate.pending[pk]; !replacing &&
+		(len(deliveryGate.pending) >= maxPendingDeliveries || pendingForLocked(pk.subscriber) >= maxPendingPerSubscriber) {
 		logger.EeLog.Warnf("dropping event notification for subscription[%s]: pending queue is full",
 			pk.subscriptionId)
 		return
 	}
 	deliveryGate.pending[pk] = d
+}
+
+func pendingForLocked(subscriber string) int {
+	n := 0
+	for pk := range deliveryGate.pending {
+		if pk.subscriber == subscriber {
+			n++
+		}
+	}
+	return n
 }
 
 func releaseDelivery(key string) {

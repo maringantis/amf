@@ -1,6 +1,7 @@
 package callback
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -418,3 +419,55 @@ func TestFireContinuousEventReport_CoalescesAtSubscriberLimit(t *testing.T) {
 		t.Errorf("each generated report uses one report: slow=%d other=%d, want 3 and 3", slowRemain, otherRemain)
 	}
 }
+
+func TestSubmitDelivery_PendingKeySeparatesSubscriptionsAndUes(t *testing.T) {
+	occupyDelivery("nf-k", maxInflightPerSubscriber)
+	t.Cleanup(func() {
+		deliveryGate.Lock()
+		deliveryGate.pending = map[pendingKey]pendingDelivery{}
+		deliveryGate.Unlock()
+		for i := 0; i < maxInflightPerSubscriber; i++ {
+			releaseDelivery("nf-k")
+		}
+	})
+	evt := models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT
+	for _, pk := range []pendingKey{
+		{"nf-k", testCallbackURI, "sub-1", "imsi-1", evt},
+		{"nf-k", testCallbackURI, "sub-1", "imsi-2", evt},
+		{"nf-k", testCallbackURI, "sub-2", "imsi-1", evt},
+		{"nf-k", testCallbackURI, "sub-1", "imsi-1", evt}, // replaces the first
+	} {
+		submitDelivery(pk, pendingDelivery{})
+	}
+	deliveryGate.Lock()
+	got := len(deliveryGate.pending)
+	deliveryGate.Unlock()
+	if got != 3 {
+		t.Fatalf("want 3 distinct pending reports (2 UEs and 2 subscriptions kept apart), got %d", got)
+	}
+}
+
+func TestSubmitDelivery_PendingIsBoundedPerSubscriber(t *testing.T) {
+	occupyDelivery("nf-b", maxInflightPerSubscriber)
+	t.Cleanup(func() {
+		deliveryGate.Lock()
+		deliveryGate.pending = map[pendingKey]pendingDelivery{}
+		deliveryGate.Unlock()
+		for i := 0; i < maxInflightPerSubscriber; i++ {
+			releaseDelivery("nf-b")
+		}
+	})
+	evt := models.Amf_EvtExpos_AmfEventType_REGISTRATION_STATE_REPORT
+	for i := 0; i < maxPendingPerSubscriber+10; i++ {
+		submitDelivery(pendingKey{"nf-b", testCallbackURI, "sub", fmt.Sprintf("imsi-%d", i), evt}, pendingDelivery{})
+	}
+	submitDelivery(pendingKey{"nf-other", testCallbackURI, "sub", "imsi-0", evt}, pendingDelivery{})
+	deliveryGate.Lock()
+	got := pendingForLocked("nf-b")
+	deliveryGate.Unlock()
+	if got != maxPendingPerSubscriber {
+		t.Fatalf("pending for one subscriber = %d, want cap %d", got, maxPendingPerSubscriber)
+	}
+}
+
+const testCallbackURI = "https://x/cb"
