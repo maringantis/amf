@@ -32,7 +32,7 @@ func SendAmfStatusChangeNotify(amfStatus string, guamiList []models.Guami) {
 		}
 
 		amfStatusInfo = models.Amf_Comm_AmfStatusInfo{
-			StatusChange:     (models.Amf_Comm_StatusChange)(amfStatus),
+			StatusChange:     models.Amf_Comm_StatusChange(amfStatus),
 			TargetAmfRemoval: "",
 			TargetAmfFailure: "",
 		}

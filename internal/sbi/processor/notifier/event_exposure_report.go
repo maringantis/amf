@@ -117,6 +117,7 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 		sub    *models.Amf_Comm_ExtAmfEventSubscription
 		report models.Amf_EvtExpos_AmfEventReport
 		key    string
+		subId  string
 	}
 	var toSend []delivery
 
@@ -137,21 +138,12 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 			continue
 		}
 
-		// Reserve delivery capacity before changing any subscription state, so a skipped
-		// notification does not use up one of the subscriber's reports.
-		key := deliveryKey(sub.EventSubscription)
-		if !reserveDelivery(key) {
-			logger.EeLog.Warnf("skipping event notification for supi[%s] subscription[%s]: "+
-				"too many deliveries to this subscriber are still in flight", ue.Supi, subscriptionId)
-			continue
-		}
 		SubReports(ue, subscriptionId)
 		report, ok := NewAmfEventReport(ue, eventType, subscriptionId)
 		if !ok {
-			releaseDelivery(key)
 			continue
 		}
-		toSend = append(toSend, delivery{sub.EventSubscription, report, key})
+		toSend = append(toSend, delivery{sub.EventSubscription, report, deliveryKey(sub.EventSubscription), subscriptionId})
 		if !report.State.Active {
 			StopPeriodicReportingLocked(ue, subscriptionId)
 			delete(ue.EventSubscriptionsInfo, subscriptionId)
@@ -163,25 +155,41 @@ func FireContinuousEventReport(ue *amf_context.AmfUe, eventType models.Amf_EvtEx
 	// subscriber-controlled endpoint, so it must not run on that goroutine.
 	for i := range toSend {
 		d := toSend[i]
-		go func() {
-			defer releaseDelivery(d.key)
-			SendAmfEventNotify(d.sub, []models.Amf_EvtExpos_AmfEventReport{d.report})
-		}()
+		submitDelivery(pendingKey{d.key, d.sub.EventNotifyUri, d.subId, d.report.Supi, d.report.Type},
+			pendingDelivery{sub: d.sub, report: d.report})
 	}
 }
 
 const (
 	maxInflightPerSubscriber = 4
 	maxInflightTotal         = 256
+	maxPendingDeliveries     = 1024
+	maxPendingPerSubscriber  = 16
 )
 
+type pendingKey struct {
+	subscriber     string
+	notifyUri      string
+	subscriptionId string
+	supi           string
+	eventType      models.Amf_EvtExpos_AmfEventType
+}
+
+type pendingDelivery struct {
+	sub    *models.Amf_Comm_ExtAmfEventSubscription
+	report models.Amf_EvtExpos_AmfEventReport
+}
+
 // deliveryGate counts asynchronous deliveries in flight, in total and per subscriber, so a slow
-// or unreachable subscriber can only exhaust its own share.
+// or unreachable subscriber can only exhaust its own share. A report that finds no capacity waits
+// in pending; a newer report for the same subscription and event type replaces it, so a slow
+// subscriber receives the latest state instead of a backlog.
 var deliveryGate = struct {
 	sync.Mutex
-	total int
-	byKey map[string]int
-}{byKey: map[string]int{}}
+	total   int
+	byKey   map[string]int
+	pending map[pendingKey]pendingDelivery
+}{byKey: map[string]int{}, pending: map[pendingKey]pendingDelivery{}}
 
 func deliveryKey(sub *models.Amf_Comm_ExtAmfEventSubscription) string {
 	if sub.NfId != "" {
@@ -190,15 +198,44 @@ func deliveryKey(sub *models.Amf_Comm_ExtAmfEventSubscription) string {
 	return sub.EventNotifyUri
 }
 
-func reserveDelivery(key string) bool {
-	deliveryGate.Lock()
-	defer deliveryGate.Unlock()
-	if deliveryGate.total >= maxInflightTotal || deliveryGate.byKey[key] >= maxInflightPerSubscriber {
-		return false
-	}
+func hasCapacityLocked(key string) bool {
+	return deliveryGate.total < maxInflightTotal && deliveryGate.byKey[key] < maxInflightPerSubscriber
+}
+
+func startDeliveryLocked(key string, d pendingDelivery) {
 	deliveryGate.total++
 	deliveryGate.byKey[key]++
-	return true
+	go func() {
+		defer releaseDelivery(key)
+		SendAmfEventNotify(d.sub, []models.Amf_EvtExpos_AmfEventReport{d.report})
+	}()
+}
+
+// submitDelivery sends d now if there is capacity, otherwise keeps it as the pending report for pk.
+func submitDelivery(pk pendingKey, d pendingDelivery) {
+	deliveryGate.Lock()
+	defer deliveryGate.Unlock()
+	if hasCapacityLocked(pk.subscriber) {
+		startDeliveryLocked(pk.subscriber, d)
+		return
+	}
+	if _, replacing := deliveryGate.pending[pk]; !replacing &&
+		(len(deliveryGate.pending) >= maxPendingDeliveries || pendingForLocked(pk.subscriber) >= maxPendingPerSubscriber) {
+		logger.EeLog.Warnf("dropping event notification for subscription[%s]: pending queue is full",
+			pk.subscriptionId)
+		return
+	}
+	deliveryGate.pending[pk] = d
+}
+
+func pendingForLocked(subscriber string) int {
+	n := 0
+	for pk := range deliveryGate.pending {
+		if pk.subscriber == subscriber {
+			n++
+		}
+	}
+	return n
 }
 
 func releaseDelivery(key string) {
@@ -207,6 +244,13 @@ func releaseDelivery(key string) {
 	deliveryGate.total--
 	if deliveryGate.byKey[key]--; deliveryGate.byKey[key] <= 0 {
 		delete(deliveryGate.byKey, key)
+	}
+	for pk, d := range deliveryGate.pending {
+		if !hasCapacityLocked(pk.subscriber) {
+			continue
+		}
+		delete(deliveryGate.pending, pk)
+		startDeliveryLocked(pk.subscriber, d)
 	}
 }
 
