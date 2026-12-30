@@ -330,6 +330,9 @@ func (s *npcfService) UEPolicyControlCreate(
 		Guami:    &amfSelf.ServedGuamiList[0],
 		SuppFeat: "0",
 	}
+	if ranUe := ue.GetRanUe(anType); ranUe != nil && ranUe.Ran != nil {
+		policyAssociationRequest.SatBackhaulCategory = amfSelf.SatelliteBackhaulCategory(ranUe.Ran.RanId)
+	}
 	var policyAssociationreq Npcf_UEPolicy.CreateIndividualUEPolicyAssociationRequest
 	policyAssociationreq.SetRequestBody(policyAssociationRequest)
 
